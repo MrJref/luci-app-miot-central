@@ -1,0 +1,64 @@
+#!/usr/bin/lua
+local json = require('luci.jsonc')
+local nixio = require('nixio')
+local fs = require('nixio.fs')
+local app = dofile('/usr/lib/miot-central/common.lua')
+
+if arg[1] == 'list' then
+    print('{"status":{},"apply":{"enabled":true,"bridges":"str","migrate":true}}')
+    return
+end
+
+-- Return current bridge inventory and a fresh worker snapshot, including missing selections.
+local function status()
+    local devices = app.bridges()
+    local settings = app.settings()
+    local items = {}
+    for _, name in ipairs(settings.bridges) do
+        if not devices[name] then devices[name] = { name = name, missing = true } end
+    end
+    for _, device in pairs(devices) do items[#items + 1] = device end
+    local runtime = json.parse(app.read(app.status) or '{}') or {}
+    local now = nixio.sysinfo().uptime
+    if not runtime.updated or now - runtime.updated > 15 then runtime = {} end
+    return {
+        config = settings, devices = items, runtime = runtime,
+        legacy = app.legacy() ~= nil, reboot = fs.access(app.reboot) == true
+    }
+end
+
+-- Validate a complete replacement against sysfs and serialize concurrent LuCI submissions.
+local function apply(input)
+    local lock = assert(nixio.open('/tmp/miot-central-apply.lock', 'w', '600'))
+    assert(lock:lock('tlock'), '正在应用配置，请稍后重试')
+    local settings = app.validate({ enabled = input.enabled, bridges = json.parse(input.bridges) })
+    local known = app.bridges()
+    for _, name in ipairs(app.settings().bridges) do known[name] = true end
+    for _, name in ipairs(settings.bridges) do
+        assert(known[name], '网桥已变更，请刷新后重试')
+    end
+    local legacy = app.legacy()
+    if legacy and settings.enabled then
+        assert(input.migrate == true, '请先确认接管旧脚本')
+        assert(not fs.access('/host/tmp/.uci/firewall'), '宿主防火墙有未提交的更改，请先处理')
+    end
+    app.write(app.config, settings)
+    if legacy and settings.enabled then app.migrate(legacy) end
+    assert(os.execute('/etc/init.d/miot-central restart >/dev/null 2>&1') == 0,
+        '配置已保存，服务重启失败，请重新应用')
+    lock:close()
+    return status()
+end
+
+-- Expose only status and validated settings to authenticated LuCI callers.
+local function dispatch()
+    assert(fs.access('/host/data/wiro/config') and fs.access('/host/etc/config/firewall'),
+        '未检测到 Wiro 宿主挂载')
+    if arg[2] == 'status' then return status() end
+    if arg[2] == 'apply' then return apply(assert(json.parse(io.read('*l')))) end
+    error('未知操作')
+end
+
+local ok, result = pcall(dispatch)
+if not ok then result = { error = tostring(result):gsub('^.-:%d+: ', '') } end
+print(json.stringify(result))

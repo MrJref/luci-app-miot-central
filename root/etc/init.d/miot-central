@@ -1,0 +1,58 @@
+#!/bin/sh
+# Wiro invokes rc.d scripts directly inside the chroot, without a local procd.
+START=95
+base=/usr/lib/miot-central
+pidfile=/tmp/miot-central.pid
+status=/tmp/miot-central.status
+
+# Stop only our supervisor, which in turn reaps its own Lua process.
+stop_service() {
+    if [ -s "$pidfile" ]; then
+        pid=$(cat "$pidfile")
+        case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+        if [ -r "/proc/$pid/cmdline" ] && tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fxq '/etc/init.d/miot-central'; then
+            kill "$pid" 2>/dev/null || true
+            for delay in 1 2 3 4 5; do
+                [ -e "$pidfile" ] || break
+                sleep 1
+            done
+            [ ! -e "$pidfile" ] || return 1
+        fi
+    fi
+    rm -f "$pidfile" "$status"
+    "$base/firewall" clear
+}
+
+# Retry transient startup errors and drop stale exceptions whenever the worker exits.
+supervise() {
+    trap 'if [ -n "$child" ]; then kill "$child" 2>/dev/null; wait "$child"; fi; rm -f "$pidfile" "$status"; exit 0' TERM INT
+    while true; do
+        /usr/bin/lua "$base/daemon.lua" &
+        child=$!
+        wait "$child"
+        child=
+        rm -f "$status"
+        "$base/firewall" clear
+        sleep 3
+    done
+}
+
+if [ "$1" = supervise ]; then
+    supervise
+    exit 0
+fi
+exec 9>/tmp/miot-central.lock
+flock -x 9 || exit 1
+case "$1" in
+    stop) stop_service ;;
+    start|restart|reload|boot)
+        stop_service || exit 1
+        if /usr/bin/lua "$base/daemon.lua" enabled; then
+            /etc/init.d/miot-central supervise 9>&- </dev/null >/dev/null 2>&1 &
+            echo "$!" > "$pidfile"
+        fi
+        ;;
+    enable) ln -sf ../init.d/miot-central "/etc/rc.d/S${START}miot-central" ;;
+    disable) rm -f "/etc/rc.d/S${START}miot-central" ;;
+    *) exit 1 ;;
+esac

@@ -1,0 +1,39 @@
+#!/bin/sh
+# Use Wiro's wrapper so the rules match the Xiaomi kernel's iptables ABI.
+set -eu
+chain=WIRO_MIOT
+
+# Remove this application's jump and chain without reloading the router firewall.
+clear_chain() {
+    while iptables -w 2 -C INPUT -j "$chain" 2>/dev/null; do
+        iptables -w 2 -D INPUT -j "$chain"
+    done
+    if iptables -w 2 -S "$chain" >/dev/null 2>&1; then
+        iptables -w 2 -F "$chain"
+        iptables -w 2 -X "$chain"
+    fi
+}
+
+case "$1" in
+    check) exec iptables -w 2 -C INPUT -j "$chain" ;;
+    clear) clear_chain; exit 0 ;;
+    apply) shift ;;
+    *) exit 2 ;;
+esac
+
+clear_chain
+lan="$1"
+shift
+[ "$#" -gt 0 ] || exit 0
+iptables -w 2 -N "$chain"
+trap clear_chain EXIT
+while [ "$#" -gt 0 ]; do
+    device="$1"
+    subnet="$2"
+    shift 2
+    iptables -w 2 -A "$chain" -i "$device" -s "$subnet" -p udp -d 224.0.0.251 --dport 5353 -j ACCEPT
+    iptables -w 2 -A "$chain" -i "$device" -s "$subnet" -p tcp -d "$lan" --dport 18883 -j ACCEPT
+done
+# The stock guest isolation rule precedes zone dispatch, so put these narrow exceptions first.
+iptables -w 2 -I INPUT 1 -j "$chain"
+trap - EXIT

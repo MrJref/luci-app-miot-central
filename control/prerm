@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+[ -z "$IPKG_INSTROOT" ] || exit 0
+/etc/init.d/miot-central stop
+/etc/init.d/miot-central disable

@@ -1,0 +1,9 @@
+Package: luci-app-miot-central
+Version: 1.0.0-1
+Architecture: all
+Maintainer: Wiro MIoT Central
+Section: luci
+Priority: optional
+Depends: luci-base, rpcd, lua, luci-lib-nixio, luci-lib-jsonc, libuci-lua, busybox
+Description: Select bridges for Xiaomi MIoT Central mDNS discovery in Wiro iStoreOS.
+ Requires Wiro host mounts, host-compatible iptables and the stock Xiaomi Central service.

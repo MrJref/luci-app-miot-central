@@ -1,0 +1,15 @@
+{
+    "admin/services/miot-central": {
+        "title": "米家中枢发现",
+        "order": 35,
+        "action": {
+            "type": "view",
+            "path": "miot-central"
+        },
+        "depends": {
+            "acl": [
+                "luci-app-miot-central"
+            ]
+        }
+    }
+}

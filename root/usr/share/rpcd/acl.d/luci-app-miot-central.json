@@ -1,0 +1,19 @@
+{
+    "luci-app-miot-central": {
+        "description": "配置米家中枢发现网桥",
+        "read": {
+            "ubus": {
+                "miot-central": [
+                    "status"
+                ]
+            }
+        },
+        "write": {
+            "ubus": {
+                "miot-central": [
+                    "apply"
+                ]
+            }
+        }
+    }
+}
