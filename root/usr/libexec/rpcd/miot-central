@@ -5,13 +5,13 @@ local fs = require('nixio.fs')
 local app = dofile('/usr/lib/miot-central/common.lua')
 
 if arg[1] == 'list' then
-    print('{"status":{},"apply":{"enabled":true,"bridges":"str","migrate":true}}')
+    print('{"status":{},"test":{"bridge":"str"},"apply":{"enabled":true,"bridges":"str","migrate":true}}')
     return
 end
 
 -- Return current bridge inventory and a fresh worker snapshot, including missing selections.
 local function status()
-    local devices = app.bridges()
+    local devices, source = app.bridges()
     local settings = app.settings()
     local items = {}
     for _, name in ipairs(settings.bridges) do
@@ -22,9 +22,20 @@ local function status()
     local now = nixio.sysinfo().uptime
     if not runtime.updated or now - runtime.updated > 15 then runtime = {} end
     return {
-        config = settings, devices = items, runtime = runtime,
+        config = settings, devices = items, source = source, runtime = runtime,
         legacy = app.legacy() ~= nil, reboot = fs.access(app.reboot) == true
     }
+end
+
+-- Limit diagnostics to live target bridges and the built-in central's LAN endpoint.
+local function test(input)
+    local devices, source = app.bridges()
+    local device = devices[input.bridge]
+    assert(device and device.name ~= source, '目标网桥无效，请刷新后重试')
+    assert(device.ip, '目标网桥尚无 IPv4 地址')
+    assert(devices[source] and devices[source].ip, '主网网桥尚无 IPv4 地址')
+    local mdns = dofile('/usr/lib/miot-central/mdns.lua')
+    return mdns.test(device, devices[source].ip)
 end
 
 -- Validate a complete replacement against sysfs and serialize concurrent LuCI submissions.
@@ -32,15 +43,15 @@ local function apply(input)
     local lock = assert(nixio.open('/tmp/miot-central-apply.lock', 'w', '600'))
     assert(lock:lock('tlock'), '正在应用配置，请稍后重试')
     local settings = app.validate({ enabled = input.enabled, bridges = json.parse(input.bridges) })
-    local known = app.bridges()
+    local known, source = app.bridges()
     for _, name in ipairs(app.settings().bridges) do known[name] = true end
     for _, name in ipairs(settings.bridges) do
-        assert(known[name], '网桥已变更，请刷新后重试')
+        assert(known[name] and name ~= source, '网桥已变更，请刷新后重试')
     end
     local legacy = app.legacy()
     if legacy and settings.enabled then
         assert(input.migrate == true, '请先确认接管旧脚本')
-        assert(not fs.access('/host/tmp/.uci/firewall'), '宿主防火墙有未提交的更改，请先处理')
+        assert((app.read('/host/tmp/.uci/firewall') or '') == '', '宿主防火墙有未提交的更改，请先处理')
     end
     app.write(app.config, settings)
     if legacy and settings.enabled then app.migrate(legacy) end
@@ -50,11 +61,12 @@ local function apply(input)
     return status()
 end
 
--- Expose only status and validated settings to authenticated LuCI callers.
+-- Expose bridge diagnostics, status and validated settings to authenticated LuCI callers.
 local function dispatch()
     assert(fs.access('/host/data/wiro/config') and fs.access('/host/etc/config/firewall'),
         '未检测到 Wiro 宿主挂载')
     if arg[2] == 'status' then return status() end
+    if arg[2] == 'test' then return test(assert(json.parse(io.read('*l')))) end
     if arg[2] == 'apply' then return apply(assert(json.parse(io.read('*l')))) end
     error('未知操作')
 end

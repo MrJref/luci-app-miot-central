@@ -67,8 +67,11 @@ end
 
 -- Install only the exceptions needed by working listeners and repair a host firewall reload.
 local function reconcile(now)
-    local devices, state = app.bridges(), {}
-    local source = devices[app.lan]
+    local devices, sourceName = app.bridges()
+    local source = devices[sourceName]
+    -- A formerly selected target can become the LAN after a network change.
+    devices[sourceName] = nil
+    local state = {}
     local address = source and source.ip or nil
     if address ~= lan then
         lan, cached, nextQuery = address, nil, 0

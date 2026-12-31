@@ -45,6 +45,7 @@ def build():
     """Package control metadata, lifecycle scripts and the Wiro runtime tree."""
     control = files(BASE / 'control')
     payload = files(BASE / 'root')
+    payload['usr/share/miot-central/LICENSE'] = (BASE / 'LICENSE').read_bytes()
     metadata = control['control'].decode().strip()
     fields = dict(line.split(': ', 1) for line in metadata.splitlines() if ': ' in line)
     control['control'] = f'{metadata}\nInstalled-Size: {sum(map(len, payload.values()))}\n'.encode()

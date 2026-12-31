@@ -1,5 +1,6 @@
 Package: luci-app-miot-central
-Version: 1.0.0-1
+Version: 1.1.0-1
+License: MIT
 Architecture: all
 Maintainer: Wiro MIoT Central
 Section: luci

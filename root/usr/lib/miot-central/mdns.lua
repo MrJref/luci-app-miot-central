@@ -17,6 +17,7 @@ local function word(value)
     return string.char(math.floor(value / 256), value % 256)
 end
 
+-- Read two network-order bytes and reject truncated fields.
 local function getWord(packet, offset)
     local high, low = packet:byte(offset, offset + 1)
     assert(low, 'truncated DNS field')
@@ -84,7 +85,10 @@ local function nativeRecords(packet)
             assert(after == last + 1, 'invalid DNS service target')
             data = packet:sub(first, first + 5) .. expanded
         end
-        records[index] = { name = name, kind = kind, class = class % 32768, data = data }
+        -- Ignore goodbye records so an expired advertisement cannot pass a discovery test.
+        if getWord(packet, offset + 4) ~= 0 or getWord(packet, offset + 6) ~= 0 then
+            records[#records + 1] = { name = name, kind = kind, class = class % 32768, data = data }
+        end
         offset = last + 1
     end
     return records
@@ -124,13 +128,19 @@ local function selectCentral(records, lan)
     }
 end
 
+-- Use the same PTR question for native discovery and per-bridge multicast diagnostics.
+local function sendQuestion(udp, id)
+    local question = id .. '\0\0\0\1\0\0\0\0\0\0' .. service .. word(typePtr) .. word(classIn)
+    assert(udp:sendto(question, multicast, port), '无法发送 mDNS 组播查询')
+end
+
 -- Query the stock mDNS daemon for fresh details instead of storing a device identity.
 local function query(udp, lan)
     local id = word(28749)
     assert(udp:bind(lan, 0))
     assert(udp:setopt('ip', 'multicast_if', lan))
     assert(udp:setopt('ip', 'multicast_ttl', 255))
-    assert(udp:sendto(id .. '\0\0\0\1\0\0\0\0\0\0' .. service .. word(typePtr) .. word(classIn), multicast, port))
+    sendQuestion(udp, id)
 
     local fds = { { fd = udp, events = nixio.poll_flags('in') } }
     for _ = 1, 4 do
@@ -162,7 +172,7 @@ local function marshal(record, legacy)
         .. word(#record.data) .. record.data
 end
 
--- Answer questions about the central service only, on the smart-home interface.
+-- Answer questions about the central service only, on the selected interface.
 function mdns.reply(sock, packet, peer, peerPort, central)
     if getWord(packet, 3) >= 2048 then return end
     local questions = readQuestions(packet)
@@ -233,6 +243,44 @@ function mdns.listen(bridge, address)
     if ok then return receiver end
     receiver:close()
     return nil, err
+end
+
+-- Keep the RPC bounded even when other multicast traffic arrives continuously.
+local function milliseconds()
+    local seconds, micros = nixio.gettimeofday()
+    return seconds * 1000 + math.floor(micros / 1000)
+end
+
+-- A real multicast query must receive a matching reply on this bridge, not our own question.
+local function probe(sock, device, lan)
+    local fds = { { fd = sock, events = nixio.poll_flags('in') } }
+    local started = milliseconds()
+    sendQuestion(sock, word(0))
+    for _ = 1, 256 do
+        local remaining = 2000 - (milliseconds() - started)
+        if remaining <= 0 or remaining > 2000 then break end
+        local ready, errno = nixio.poll(fds, remaining)
+        if not ready and errno then return { error = '等待 mDNS 应答时发生网络错误' } end
+        if not ready or ready == 0 then break end
+        local packet, sender, senderPort = sock:recvfrom(4096)
+        if packet and sender == device.ip and senderPort == port and packet:sub(1, 2) == word(0)
+                and packet:byte(3) == 132 and packet:byte(4) == 0 then
+            local valid, records = pcall(nativeRecords, packet)
+            if valid and selectCentral(records, lan) then
+                return { address = lan, port = 18883, elapsed = milliseconds() - started }
+            end
+        end
+    end
+    return { error = '未收到匹配的中枢应答，请检查网桥选择和中枢状态' }
+end
+
+-- Use a short-lived listener without changing the daemon, firewall or saved selection.
+function mdns.test(device, lan)
+    local sock = assert(mdns.listen(device.name, device.ip), '无法监听该网桥的 UDP 5353 端口')
+    local ok, result = pcall(probe, sock, device, lan)
+    sock:close()
+    if not ok then return { error = '组播查询失败，请检查网桥状态' } end
+    return result
 end
 
 return mdns
