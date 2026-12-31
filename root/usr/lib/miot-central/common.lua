@@ -4,8 +4,7 @@ local json = require('luci.jsonc')
 local uci = require('uci')
 local app = {
     config = '/host/data/wiro/config/miot-central.json',
-    status = '/tmp/miot-central.status',
-    reboot = '/host/tmp/miot-central-reboot'
+    status = '/tmp/miot-central.status'
 }
 
 -- Read a small configuration, status or sysfs file.
@@ -34,15 +33,11 @@ function app.valid(name)
     return type(name) == 'string' and #name <= 15 and name:match('^[%w_][%w_.-]*$') ~= nil
 end
 
--- Read Xiaomi's network and firewall settings separately from Wiro's own UCI files.
-local function hostCursor()
-    if not fs.access('/tmp/miot-central-uci') then fs.mkdir('/tmp/miot-central-uci', '700') end
-    return uci.cursor('/host/etc/config', '/tmp/miot-central-uci')
-end
-
 -- Resolve both device-based OpenWrt LANs and older Xiaomi configurations listing bridge ports.
 local function sourceBridge(devices)
-    local lan = hostCursor():get_all('network', 'lan') or {}
+    if not fs.access('/tmp/miot-central-uci') then fs.mkdir('/tmp/miot-central-uci', '700') end
+    local host = uci.cursor('/host/etc/config', '/tmp/miot-central-uci')
+    local lan = host:get_all('network', 'lan') or {}
     if app.valid(lan.device) then return lan.device end
     if devices[lan.ifname] then return lan.ifname end
     local address = type(lan.ipaddr) == 'table' and lan.ipaddr[1] or lan.ipaddr
@@ -92,40 +87,6 @@ function app.settings()
     local data = app.read(app.config)
     if not data then return { enabled = false, bridges = {} } end
     return app.validate(json.parse(data))
-end
-
--- Inspect the original Xiaomi firewall include in a private UCI staging directory.
-function app.legacy()
-    local cursor = hostCursor()
-    local boot = cursor:get_all('firewall', 'miot_central_iot_boot')
-    if boot and boot['.type'] == 'include' and boot.path == '/data/miot-central-iot/boot.sh'
-            and boot.enabled ~= '0' then
-        return cursor
-    end
-end
-
--- Disable only the exact legacy hooks. Host reboot clears their live procd and fw3 state.
-function app.migrate(cursor)
-    local sections = { 'miot_central_iot_boot' }
-    local mdns = cursor:get_all('firewall', 'miot_central_iot_mdns')
-    if mdns and mdns['.type'] == 'rule' and mdns.src == 'smarthome' and mdns.proto == 'udp'
-            and mdns.dest_port == '5353' and mdns.dest_ip == '224.0.0.251' and mdns.target == 'ACCEPT' then
-        sections[#sections + 1] = 'miot_central_iot_mdns'
-    end
-    local mqtt = cursor:get_all('firewall', 'smarthome_central_mqtt')
-    if mqtt and mqtt['.type'] == 'rule' and mqtt.src == 'smarthome' and mqtt.proto == 'tcp'
-            and mqtt.dest_port == '18883' and mqtt.target == 'ACCEPT'
-            and mqtt.name == 'Smart home to MIoT central MQTT' then
-        sections[#sections + 1] = 'smarthome_central_mqtt'
-    end
-    for _, section in ipairs(sections) do
-        assert(cursor:set('firewall', section, 'enabled', '0'))
-    end
-    app.write(app.reboot, { disabled = sections })
-    if not cursor:commit('firewall') then
-        os.remove(app.reboot)
-        error('旧配置停用失败，请检查宿主防火墙配置')
-    end
 end
 
 return app

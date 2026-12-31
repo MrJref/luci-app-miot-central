@@ -5,7 +5,7 @@ local fs = require('nixio.fs')
 local app = dofile('/usr/lib/miot-central/common.lua')
 
 if arg[1] == 'list' then
-    print('{"status":{},"test":{"bridge":"str"},"apply":{"enabled":true,"bridges":"str","migrate":true}}')
+    print('{"status":{},"test":{"bridge":"str"},"apply":{"enabled":true,"bridges":"str"}}')
     return
 end
 
@@ -21,10 +21,7 @@ local function status()
     local runtime = json.parse(app.read(app.status) or '{}') or {}
     local now = nixio.sysinfo().uptime
     if not runtime.updated or now - runtime.updated > 15 then runtime = {} end
-    return {
-        config = settings, devices = items, source = source, runtime = runtime,
-        legacy = app.legacy() ~= nil, reboot = fs.access(app.reboot) == true
-    }
+    return { config = settings, devices = items, source = source, runtime = runtime }
 end
 
 -- Limit diagnostics to live target bridges and the built-in central's LAN endpoint.
@@ -48,13 +45,7 @@ local function apply(input)
     for _, name in ipairs(settings.bridges) do
         assert(known[name] and name ~= source, '网桥已变更，请刷新后重试')
     end
-    local legacy = app.legacy()
-    if legacy and settings.enabled then
-        assert(input.migrate == true, '请先确认接管旧脚本')
-        assert((app.read('/host/tmp/.uci/firewall') or '') == '', '宿主防火墙有未提交的更改，请先处理')
-    end
     app.write(app.config, settings)
-    if legacy and settings.enabled then app.migrate(legacy) end
     assert(os.execute('/etc/init.d/miot-central restart >/dev/null 2>&1') == 0,
         '配置已保存，服务重启失败，请重新应用')
     lock:close()
@@ -63,7 +54,7 @@ end
 
 -- Expose bridge diagnostics, status and validated settings to authenticated LuCI callers.
 local function dispatch()
-    assert(fs.access('/host/data/wiro/config') and fs.access('/host/etc/config/firewall'),
+    assert(fs.access('/host/data/wiro/config') and fs.access('/host/etc/config/network'),
         '未检测到 Wiro 宿主挂载')
     if arg[2] == 'status' then return status() end
     if arg[2] == 'test' then return test(assert(json.parse(io.read('*l')))) end

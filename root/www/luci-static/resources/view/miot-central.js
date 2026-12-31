@@ -7,7 +7,7 @@
 var getStatus = rpc.declare({ object: 'miot-central', method: 'status' });
 var testBridge = rpc.declare({ object: 'miot-central', method: 'test', params: [ 'bridge' ] });
 var applySettings = rpc.declare({
-    object: 'miot-central', method: 'apply', params: [ 'enabled', 'bridges', 'migrate' ]
+    object: 'miot-central', method: 'apply', params: [ 'enabled', 'bridges' ]
 });
 
 // Use native checkbox semantics so the whole row is keyboard and touch accessible.
@@ -20,8 +20,6 @@ function checkbox(label, checked) {
 // Explain the state of the running service independently of unsaved edits.
 function serviceState(data) {
     var runtime = data.runtime;
-    if (data.reboot) return '等待主路由重启';
-    if (data.legacy) return '旧脚本管理中';
     if (!data.config.enabled) return '已关闭';
     if (!runtime.updated) return '等待服务启动';
     if (!runtime.lan) return '等待主网 IPv4';
@@ -50,26 +48,21 @@ return view.extend({
     render: function(data) {
         if (data.error) throw new Error(data.error);
         var enabled = checkbox('启用跨网桥发现', data.config.enabled);
-        var consent = checkbox('接管旧脚本', false);
         var selected = new Set(data.config.bridges);
         var source = E('span');
         var summary = E('strong', { 'aria-live': 'polite' });
         var list = E('div', { 'class': 'mc-list' });
         var count = E('span');
-        var warning = E('div', { 'class': 'mc-warning' });
         var message = E('span', { role: 'status' });
         var saving = false, revision = 0, inventory, devices, lan;
         var testing = new Set();
         var apply = E('button', { 'class': 'btn cbi-button cbi-button-apply', type: 'button' }, '保存并应用');
-        var takeover = E('label', { 'class': 'mc-line' }, [ consent,
-            E('span', {}, '接管 /data/miot-central-iot，停用旧启动项及匹配的两条放行规则。保存后需手动重启一次小米主路由。') ]);
 
         // Update validation immediately while preserving disabled selections for later reuse.
         function validate() {
-            enabled.disabled = consent.disabled = saving;
+            enabled.disabled = saving;
             count.textContent = '已选 ' + selected.size + ' 个';
-            takeover.hidden = !data.legacy || !enabled.checked;
-            apply.disabled = saving || testing.size > 0 || (enabled.checked && (!selected.size || (data.legacy && !consent.checked)));
+            apply.disabled = saving || testing.size > 0 || (enabled.checked && !selected.size);
             message.textContent = enabled.checked && !selected.size ? '请至少选择一个网桥' : '';
             devices.forEach(function(device, index) {
                 var item = list.children[index];
@@ -141,8 +134,6 @@ return view.extend({
             source.textContent = '主网 ' + data.source + ' · ' + (lan && lan.ip || '等待 IPv4');
             summary.textContent = serviceState(data);
             summary.dataset.ready = String(summary.textContent === '已发现中枢');
-            warning.hidden = !data.reboot;
-            warning.textContent = data.reboot ? '旧脚本将在主路由重启后退出。请重启主路由，Wiro 启动后会自动应用选择。' : '';
             var signature = JSON.stringify([devices, lan, data.config, data.runtime.central, data.runtime.firewall]);
             if (signature !== inventory) {
                 inventory = signature;
@@ -151,7 +142,7 @@ return view.extend({
             validate();
         }
 
-        enabled.onchange = consent.onchange = validate;
+        enabled.onchange = validate;
         // Submit a single complete configuration and show backend errors without discarding edits.
         apply.onclick = async function() {
             saving = true;
@@ -159,8 +150,8 @@ return view.extend({
             inventory = null;
             validate();
             try {
-                refresh(await applySettings(enabled.checked, JSON.stringify(Array.from(selected)), consent.checked));
-                ui.addNotification(null, E('p', {}, data.reboot ? '已保存，请重启小米主路由。' : '配置已应用。'), 'info');
+                refresh(await applySettings(enabled.checked, JSON.stringify(Array.from(selected))));
+                ui.addNotification(null, E('p', {}, '配置已应用。'), 'info');
             } catch (error) {
                 ui.addNotification(null, E('p', {}, error.message), 'error');
             } finally {
@@ -197,7 +188,6 @@ return view.extend({
                 '#miot-central .mc-device{display:grid;gap:.1rem;min-width:0;overflow-wrap:anywhere}',
                 '#miot-central .mc-device span,#miot-central .mc-state{font-size:.92em;opacity:.82}',
                 '#miot-central [data-ready=true]{color:#078575;opacity:1}',
-                '#miot-central .mc-warning{background:rgba(225,158,41,.13);border-left:3px solid #d99826;padding:.7rem 1rem}',
                 '#miot-central .mc-title{margin:1.4rem 0 .7rem;font-size:1.05em}',
                 '#miot-central .mc-actions{margin-top:1.25rem;justify-content:flex-end}',
                 '#miot-central button:disabled{opacity:.55;cursor:default}',
@@ -209,7 +199,7 @@ return view.extend({
                 E('label', { 'class': 'mc-line' }, [ enabled, E('strong', {}, '启用跨网桥发现') ]),
                 E('div', {}, '允许所选网桥内的设备通过 mDNS 发现中枢，并连接主网地址的 TCP 18883 端口。'),
                 E('div', { 'class': 'mc-bar mc-title' }, [ E('strong', {}, '目标网桥'), count ]),
-                list, E('div', {}, '测试从路由器发起，使用当前生效的网络配置。'), takeover, warning,
+                list, E('div', {}, '测试从路由器发起，使用当前生效的网络配置。'),
                 E('div', { 'class': 'mc-bar mc-actions' }, [ message, apply ])
             ])
         ]);

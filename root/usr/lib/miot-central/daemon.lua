@@ -7,7 +7,7 @@ local config = app.settings()
 
 -- Check boot eligibility without touching the active network or firewall.
 if arg[1] == 'enabled' then
-    os.exit(config.enabled and not app.read(app.reboot) and not app.legacy() and 0 or 1)
+    os.exit(config.enabled and 0 or 1)
 end
 
 local fds, cached, lan, installed = {}, nil, nil, nil
